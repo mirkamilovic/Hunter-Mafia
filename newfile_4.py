@@ -1,0 +1,1371 @@
+# ================================================================================
+#  🐑 QURBON QO'YI — BAYRAM O'YINI (4-QISM)
+#
+#  Bu fayl 1-, 2-, 3-qism bilan BIR XIL global nomlar maydonida bajariladi (exec).
+#  Sahifa: qoy.html (bot uni /qoy manzilidan beradi). Rasmlar: qoy_assets/ papkasi.
+#
+#  Qoidalar:
+#   • 🐑 qo'ylar 💎 ALMAZ ga sotib olinadi; 🌾 yem 💵 DOLLARga olinadi.
+#   • Oddiy qo'y 300 kg, epik 400 kg, afsonaviy 500 kg gacha o'sadi; og'irlashgan sari
+#     vazn olish qiyinlashadi (har yemning foydasi kamayib boradi).
+#   • To'qlik va chanqoqlik vaqt o'tishi bilan kamayadi; 10 kun yem berilmasa qo'y och qoladi
+#     (ozib boradi); egasiga qo'ydan xabar keladi.
+#   • Hamma narsa (nomlar, narxlar, yem, qo'y turlari, rasmlar) BOT ICHIDAN /qoy paneli orqali
+#     o'zgartiriladi — kod yozish shart emas. Sozlamalar bot_settings["qoy_cfg"] da saqlanadi,
+#     rasmlar bazada (qoy_assets) — zaxira kanaliga ham tushadi.
+# ================================================================================
+import copy as _qy_copy
+import secrets as _qy_secrets
+import random as _qy_random
+import mimetypes as _qy_mt
+
+QY_VERSION = 1
+QY_ASSET_DIR_NAME = "qoy_assets"
+QY_HTML_NAME = "qoy.html"
+QY_FLOOR_KG = 2.0
+QY_TZ_OFFSET = 5 * 3600          # Toshkent
+
+QY_REGIONS = ["Toshkent sh.", "Toshkent v.", "Andijon", "Buxoro", "Farg'ona", "Jizzax", "Xorazm", "Namangan",
+              "Navoiy", "Qashqadaryo", "Qoraqalpog'iston", "Samarqand", "Sirdaryo", "Surxondaryo"]
+
+QY_RARITY = {"common": {"max_kg": 300, "price": 50, "label": "Oddiy"},
+             "epic": {"max_kg": 400, "price": 150, "label": "Epik"},
+             "legendary": {"max_kg": 500, "price": 400, "label": "Afsonaviy"}}
+
+_QY_SHEEP_DEFAULT = [
+    (1, "Bulutcha", "common"), (2, "Tunbek", "common"), (3, "Gulchehra", "common"), (4, "Zangori", "common"),
+    (5, "Asalcha", "common"), (6, "Binafsha", "epic"), (7, "Zumrad", "epic"), (8, "Safir", "epic"),
+    (9, "Shoh", "legendary"), (10, "Qirol", "legendary"),
+]
+# id, rasm (feed_N.webp), nomi, narx($), to'qlik(%), asosiy vazn(kg)
+_QY_FEED_DEFAULT = [
+    (1, 2, "Somon", 40, 10, 0.15), (2, 7, "Quruq o't", 60, 12, 0.20), (3, 6, "Xashak", 80, 15, 0.30),
+    (4, 4, "Qamish", 120, 20, 0.45), (5, 1, "Pichan toyi", 180, 30, 0.70), (6, 5, "Yashil maysa", 250, 35, 1.00),
+    (7, 3, "Beda", 350, 45, 1.40), (8, 10, "Kepak", 500, 55, 2.00), (9, 8, "Makkajo'xori", 700, 65, 2.80),
+    (10, 9, "Bug'doy", 1000, 75, 4.00), (11, 12, "Aralash don", 1400, 90, 5.50), (12, 11, "Omuxta granula", 2000, 100, 8.00),
+]
+
+QY_DEFAULT_CFG = {
+    "on": 1,
+    "title": "Qurbon qo'yi", "animal": "qo'y", "animals": "qo'ylar", "holiday": "Qurbon hayiti",
+    "free_first": 1, "max_sheep": 20,
+    "decay_hours": 24.0,        # to'qlik 100% dan 0% gacha tushish vaqti (soat)
+    "thirst_hours": 12.0,       # chanqoqlik uchun xuddi shunday
+    "starve_days": 10,          # shuncha kun yem berilmasa qo'y och qoladi
+    "starve_loss_pct": 0.8,     # och qolgach kuniga vaznning shuncha foizi yo'qoladi
+    "gain_mult": 1.6,           # vazn olish tezligi ko'paytiruvchisi (umumiy tezlikni shu bilan sozlang)
+    "gain_curve": 1.6,          # katta bo'lsa — og'irlashganda vazn olish tezroq qiyinlashadi
+    "water_cd_min": 20, "water_amount": 40,
+    "price_mult": 1.0,          # barcha yemlar narxiga ko'paytiruvchi
+    "rarity": {k: {"max_kg": v["max_kg"], "price": v["price"]} for k, v in QY_RARITY.items()},
+    "game_daily": 3, "game_reward": 100,
+    "quiz_per_day": 5, "quiz_reward": 30,
+    "ref_need": 3, "ref_gift_feed": 7, "ref_gift_qty": 3,
+    "notify": 1, "notify_cooldown_h": 10, "notify_day_max": 2,
+    "sheep": [{"id": i, "name": n, "rarity": r} for i, n, r in _QY_SHEEP_DEFAULT],
+    "feed": [{"id": i, "img": im, "name": n, "price": p, "sat": s, "kg": k} for i, im, n, p, s, k in _QY_FEED_DEFAULT],
+}
+
+# o'yinlar: min davomiylik (s), eng yuqori ball (server shundan oshirmaydi)
+QY_GAMES = {"catch": {"name": "Qochoq qo'y", "min": 12, "max": 45},
+            "feed": {"name": "Yem tut", "min": 12, "max": 45},
+            "wolf": {"name": "Bo'rini hayda", "min": 15, "max": 40},
+            "match": {"name": "Juftini top", "min": 8, "max": 100},
+            "count": {"name": "Qo'ylarni sana", "min": 10, "max": 5}}
+
+with db_lock:
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_sheep (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER NOT NULL, "
+                "type INTEGER NOT NULL, name TEXT NOT NULL, weight REAL NOT NULL, satiety REAL NOT NULL, thirst REAL NOT NULL, "
+                "ts REAL NOT NULL, born REAL NOT NULL, last_fed REAL NOT NULL, last_water REAL NOT NULL DEFAULT 0, "
+                "fed_total INTEGER NOT NULL DEFAULT 0, n_hungry REAL NOT NULL DEFAULT 0, n_thirst REAL NOT NULL DEFAULT 0, "
+                "n_starve REAL NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_qoy_sheep_uid ON qoy_sheep(uid, deleted)")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_user (uid INTEGER PRIMARY KEY, created REAL NOT NULL, region TEXT NOT NULL DEFAULT '', "
+                "hide INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, free_tokens INTEGER NOT NULL DEFAULT 0, "
+                "ref_by INTEGER NOT NULL DEFAULT 0, last_seen REAL NOT NULL DEFAULT 0, notif_day TEXT NOT NULL DEFAULT '', "
+                "notif_cnt INTEGER NOT NULL DEFAULT 0, ref_counted INTEGER NOT NULL DEFAULT 0)")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_inv (uid INTEGER NOT NULL, item INTEGER NOT NULL, qty INTEGER NOT NULL DEFAULT 0, "
+                "PRIMARY KEY(uid, item))")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_ref (invitee INTEGER PRIMARY KEY, inviter INTEGER NOT NULL, ts REAL NOT NULL, "
+                "counted INTEGER NOT NULL DEFAULT 0)")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_game (uid INTEGER NOT NULL, day TEXT NOT NULL, game TEXT NOT NULL, "
+                "n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(uid, day, game))")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_quiz (uid INTEGER NOT NULL, day TEXT NOT NULL, qid INTEGER NOT NULL, "
+                "ok INTEGER NOT NULL, PRIMARY KEY(uid, day, qid))")
+    cur.execute("CREATE TABLE IF NOT EXISTS qoy_assets (slot TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, ts REAL NOT NULL)")
+    conn.commit()
+
+
+# ------------------------------------------------------------------ sozlamalar
+def qoy_cfg():
+    cfg = _qy_copy.deepcopy(QY_DEFAULT_CFG)
+    try:
+        raw = get_setting("qoy_cfg")
+        saved = json.loads(raw) if raw else {}
+    except Exception:
+        saved = {}
+    if isinstance(saved, dict):
+        for k, v in saved.items():
+            if k == "rarity" and isinstance(v, dict):
+                for rk, rv in v.items():
+                    if rk in cfg["rarity"] and isinstance(rv, dict):
+                        cfg["rarity"][rk].update(rv)
+            elif k in cfg:
+                cfg[k] = v
+    return cfg
+
+
+def qoy_cfg_save(patch):
+    try:
+        raw = get_setting("qoy_cfg")
+        saved = json.loads(raw) if raw else {}
+    except Exception:
+        saved = {}
+    if not isinstance(saved, dict):
+        saved = {}
+    saved.update(patch)
+    set_setting("qoy_cfg", json.dumps(saved, ensure_ascii=False))
+
+
+def qoy_on():
+    try:
+        return int(qoy_cfg().get("on", 1)) == 1
+    except Exception:
+        return True
+
+
+def _qy_sheep_def(cfg, type_id):
+    for s in cfg["sheep"]:
+        if int(s["id"]) == int(type_id):
+            r = cfg["rarity"].get(s.get("rarity", "common"), cfg["rarity"]["common"])
+            return {"id": int(s["id"]), "name": s["name"], "rarity": s.get("rarity", "common"),
+                    "max_kg": float(s.get("max_kg") or r["max_kg"]), "price": int(s.get("price") or r["price"])}
+    return None
+
+
+def _qy_feed_def(cfg, item_id):
+    for f in cfg["feed"]:
+        if int(f["id"]) == int(item_id):
+            return {"id": int(f["id"]), "img": int(f.get("img") or f["id"]), "name": f["name"],
+                    "price": max(0, int(round(float(f["price"]) * float(cfg.get("price_mult", 1))))),
+                    "sat": float(f["sat"]), "kg": float(f["kg"])}
+    return None
+
+
+def _qy_day(now=None):
+    return time.strftime("%Y-%m-%d", time.gmtime((now or time.time()) + QY_TZ_OFFSET))
+
+
+def _qy_clean_name(name, default):
+    name = re.sub(r"[<>&\"'`\\\n\r\t]", "", str(name or "")).strip()[:16]
+    return name if len(name) >= 2 else default
+
+
+# ------------------------------------------------------------------ vazn mantiqi
+def qoy_difficulty(weight, max_kg, curve):
+    """Vazn oshgan sari yem foydasi kamayadi (1.0 → 0.03)."""
+    x = max(0.0, min(1.0, weight / max_kg))
+    return max(0.03, 1.0 - x ** max(0.5, float(curve)))
+
+
+def qoy_stage(weight, max_kg):
+    f = weight / max_kg
+    return 1 if f < 0.20 else (2 if f < 0.55 else 3)
+
+
+def _qy_tick_vals(row, cfg, now):
+    """row: qoy_sheep qatori (dict). (weight, satiety, thirst) ni hozirgi vaqtga hisoblab qaytaradi."""
+    dt = max(0.0, now - row["ts"])
+    sat = max(0.0, row["satiety"] - dt / 3600.0 * 100.0 / max(0.5, float(cfg["decay_hours"])))
+    thr = max(0.0, row["thirst"] - dt / 3600.0 * 100.0 / max(0.5, float(cfg["thirst_hours"])))
+    w = row["weight"]
+    starve_after = row["last_fed"] + float(cfg["starve_days"]) * 86400.0
+    if now > starve_after:
+        start = max(row["ts"], starve_after)
+        days = (now - start) / 86400.0
+        if days > 0:
+            w = max(QY_FLOOR_KG, w * (1.0 - float(cfg["starve_loss_pct"]) / 100.0) ** days)
+    return w, sat, thr
+
+
+_QY_COLS = ["id", "uid", "type", "name", "weight", "satiety", "thirst", "ts", "born", "last_fed", "last_water",
+            "fed_total", "n_hungry", "n_thirst", "n_starve", "deleted"]
+
+
+def _qy_rows(uid):
+    with db_lock:
+        cur.execute("SELECT " + ",".join(_QY_COLS) + " FROM qoy_sheep WHERE uid=? AND deleted=0 ORDER BY id", (int(uid),))
+        return [dict(zip(_QY_COLS, r)) for r in cur.fetchall()]
+
+
+def _qy_row(sid, uid=None):
+    with db_lock:
+        if uid is None:
+            cur.execute("SELECT " + ",".join(_QY_COLS) + " FROM qoy_sheep WHERE id=? AND deleted=0", (int(sid),))
+        else:
+            cur.execute("SELECT " + ",".join(_QY_COLS) + " FROM qoy_sheep WHERE id=? AND uid=? AND deleted=0", (int(sid), int(uid)))
+        r = cur.fetchone()
+    return dict(zip(_QY_COLS, r)) if r else None
+
+
+def _qy_settle(row, cfg, now):
+    """Qatorni hozirgi vaqtga keltirib, bazaga yozadi."""
+    w, sat, thr = _qy_tick_vals(row, cfg, now)
+    row.update(weight=w, satiety=sat, thirst=thr, ts=now)
+    with db_lock:
+        cur.execute("UPDATE qoy_sheep SET weight=?, satiety=?, thirst=?, ts=? WHERE id=?", (w, sat, thr, now, row["id"]))
+        conn.commit()
+    return row
+
+
+def _qy_sheep_public(row, cfg, now):
+    d = _qy_sheep_def(cfg, row["type"]) or {"id": row["type"], "name": "?", "rarity": "common", "max_kg": 300.0}
+    since_fed = now - row["last_fed"]
+    starve_s = float(cfg["starve_days"]) * 86400.0
+    return {"id": row["id"], "type": row["type"], "name": row["name"], "weight": round(row["weight"], 2),
+            "max": d["max_kg"], "rarity": d["rarity"], "kind": d["name"], "sat": round(row["satiety"], 1),
+            "thr": round(row["thirst"], 1), "stage": qoy_stage(row["weight"], d["max_kg"]),
+            "starving": since_fed > starve_s, "days_unfed": round(since_fed / 86400.0, 1),
+            "starve_in_days": round(max(0.0, (starve_s - since_fed) / 86400.0), 1),
+            "water_cd": max(0, int(row["last_water"] + float(cfg["water_cd_min"]) * 60 - now)),
+            "fed_total": row["fed_total"], "born": int(row["born"])}
+
+
+def _qy_user(uid, name=None):
+    now = time.time()
+    with db_lock:
+        cur.execute("INSERT OR IGNORE INTO qoy_user (uid, created, last_seen) VALUES (?,?,?)", (int(uid), now, now))
+        cur.execute("UPDATE qoy_user SET last_seen=? WHERE uid=?", (now, int(uid)))
+        cur.execute("SELECT region, hide, notify, free_tokens, ref_by, ref_counted FROM qoy_user WHERE uid=?", (int(uid),))
+        r = cur.fetchone()
+        conn.commit()
+    return {"region": r[0], "hide": r[1], "notify": r[2], "free_tokens": r[3], "ref_by": r[4], "ref_counted": r[5]}
+
+
+def _qy_inv(uid):
+    with db_lock:
+        cur.execute("SELECT item, qty FROM qoy_inv WHERE uid=? AND qty>0", (int(uid),))
+        return {int(i): int(q) for i, q in cur.fetchall()}
+
+
+def _qy_inv_add(uid, item, qty):
+    with db_lock:
+        cur.execute("INSERT OR IGNORE INTO qoy_inv (uid, item, qty) VALUES (?,?,0)", (int(uid), int(item)))
+        cur.execute("UPDATE qoy_inv SET qty=MAX(0, qty+?) WHERE uid=? AND item=?", (int(qty), int(uid), int(item)))
+        conn.commit()
+
+
+def _qy_game_left(uid, cfg):
+    day = _qy_day()
+    with db_lock:
+        cur.execute("SELECT game, n FROM qoy_game WHERE uid=? AND day=?", (int(uid), day))
+        used = {g: n for g, n in cur.fetchall()}
+    return {g: max(0, int(cfg["game_daily"]) - used.get(g, 0)) for g in QY_GAMES}
+
+
+def _qy_quiz_state(uid, cfg):
+    day = _qy_day()
+    with db_lock:
+        cur.execute("SELECT qid, ok FROM qoy_quiz WHERE uid=? AND day=?", (int(uid), day))
+        rows = cur.fetchall()
+    return {"done": len(rows), "correct": sum(1 for _, ok in rows if ok), "total": int(cfg["quiz_per_day"])}
+
+
+def _qy_ref_state(uid, cfg):
+    with db_lock:
+        cur.execute("SELECT COUNT(*) FROM qoy_ref WHERE inviter=? AND counted=1", (int(uid),))
+        n = cur.fetchone()[0]
+        cur.execute("SELECT COUNT(*) FROM qoy_ref WHERE inviter=?", (int(uid),))
+        pend = cur.fetchone()[0] - n
+    need = max(1, int(cfg["ref_need"]))
+    return {"count": n, "pending": pend, "need": need, "progress": n % need}
+
+
+def qoy_state(uid, name=None):
+    cfg = qoy_cfg()
+    now = time.time()
+    u = user_dict(uid, name)
+    qu = _qy_user(uid)
+    rows = [_qy_settle(r, cfg, now) for r in _qy_rows(uid)]
+    best = max([r["weight"] for r in rows], default=0)
+    return {
+        "ok": True, "now": now, "v": QY_VERSION, "assetv": _qy_asset_ver(),
+        "cfg": {"title": cfg["title"], "animal": cfg["animal"], "animals": cfg["animals"], "holiday": cfg["holiday"],
+                "max_sheep": cfg["max_sheep"], "free_first": cfg["free_first"], "water_amount": cfg["water_amount"],
+                "water_cd_min": cfg["water_cd_min"], "starve_days": cfg["starve_days"], "decay_hours": cfg["decay_hours"], "thirst_hours": cfg["thirst_hours"],
+                "game_daily": cfg["game_daily"], "game_reward": cfg["game_reward"], "quiz_reward": cfg["quiz_reward"],
+                "ref_need": cfg["ref_need"], "regions": QY_REGIONS,
+                "sheep": [_qy_sheep_def(cfg, s["id"]) for s in cfg["sheep"]],
+                "feed": [_qy_feed_def(cfg, f["id"]) for f in cfg["feed"]],
+                "games": {k: v["name"] for k, v in QY_GAMES.items()}},
+        "me": {"uid": int(uid), "name": u["name"], "dollar": u["dollar"], "diamond": u["diamond"],
+               "region": qu["region"], "hide": qu["hide"], "notify": qu["notify"], "free_tokens": qu["free_tokens"],
+               "best": round(best, 2)},
+        "sheep": [_qy_sheep_public(r, cfg, now) for r in rows],
+        "inv": _qy_inv(uid),
+        "games": _qy_game_left(uid, cfg),
+        "quiz": _qy_quiz_state(uid, cfg),
+        "ref": _qy_ref_state(uid, cfg),
+        "bot": _wg_bot_username() if "_wg_bot_username" in globals() else "",
+    }
+
+
+# ------------------------------------------------------------------ amallar
+def _qy_err(msg, **kw):
+    d = {"ok": False, "error": msg}
+    d.update(kw)
+    return d
+
+
+def _qy_create_sheep(uid, type_id, name, cfg, price_paid=0):
+    now = time.time()
+    d = _qy_sheep_def(cfg, type_id)
+    nm = _qy_clean_name(name, d["name"])
+    with db_lock:
+        cur.execute("INSERT INTO qoy_sheep (uid, type, name, weight, satiety, thirst, ts, born, last_fed, last_water) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?)", (int(uid), int(type_id), nm, 3.0, 60.0, 80.0, now, now, now, 0))
+        sid = cur.lastrowid
+        conn.commit()
+    return sid
+
+
+def qoy_create(uid, type_id, name, name_hint=None):
+    cfg = qoy_cfg()
+    d = _qy_sheep_def(cfg, type_id)
+    if not d:
+        return _qy_err("bad_type")
+    rows = _qy_rows(uid)
+    if len(rows) >= int(cfg["max_sheep"]):
+        return _qy_err("barn_full", msg="Qo'ra to'lgan.")
+    qu = _qy_user(uid)
+    free = False
+    if not rows and int(cfg["free_first"]) and d["rarity"] == "common":
+        free = True
+    elif qu["free_tokens"] > 0 and d["rarity"] == "common":
+        with db_lock:
+            cur.execute("UPDATE qoy_user SET free_tokens=free_tokens-1 WHERE uid=? AND free_tokens>0", (int(uid),))
+            free = cur.rowcount > 0
+            conn.commit()
+    if not free:
+        if not try_charge(uid, "diamond", int(d["price"])):
+            return _qy_err("no_diamond", msg="Almaz yetarli emas.", need=int(d["price"]))
+    sid = _qy_create_sheep(uid, type_id, name, cfg)
+    if not rows:
+        _qy_ref_count(uid)
+    return {"ok": True, "id": sid, "free": free}
+
+
+def _qy_ref_count(invitee):
+    """Taklif qilingan do'st birinchi qo'yini yaratganda — taklif qilganga sovg'a."""
+    try:
+        with db_lock:
+            cur.execute("SELECT inviter FROM qoy_ref WHERE invitee=? AND counted=0", (int(invitee),))
+            r = cur.fetchone()
+            if not r:
+                return
+            inviter = int(r[0])
+            cur.execute("UPDATE qoy_ref SET counted=1 WHERE invitee=?", (int(invitee),))
+            conn.commit()
+        cfg = qoy_cfg()
+        _qy_inv_add(inviter, int(cfg["ref_gift_feed"]), int(cfg["ref_gift_qty"]))
+        st = _qy_ref_state(inviter, cfg)
+        extra = ""
+        if st["count"] % st["need"] == 0:
+            _qy_user(inviter)
+            with db_lock:
+                cur.execute("UPDATE qoy_user SET free_tokens=free_tokens+1 WHERE uid=?", (inviter,))
+                conn.commit()
+            extra = "\n🎁 <b>Bepul oddiy %s</b> yutdingiz! Do'kondan oling." % esc(cfg["animal"])
+        f = _qy_feed_def(cfg, cfg["ref_gift_feed"])
+        bot.send_message(inviter, "👥 Do'stingiz %s boqishni boshladi!\n🌾 Sovg'a: %s ×%d%s" % (
+            esc(cfg["animal"]), esc(f["name"] if f else "yem"), int(cfg["ref_gift_qty"]), extra),
+            reply_markup=_qy_open_kb())
+    except Exception:
+        _logger.exception("qoy ref hisoblash")
+
+
+def qoy_buy_feed(uid, item_id, qty):
+    cfg = qoy_cfg()
+    f = _qy_feed_def(cfg, item_id)
+    qty = max(1, min(50, int(qty)))
+    if not f:
+        return _qy_err("bad_item")
+    cost = f["price"] * qty
+    if not try_charge(uid, "dollar", cost):
+        return _qy_err("no_dollar", msg="Dollar yetarli emas.", need=cost)
+    _qy_inv_add(uid, item_id, qty)
+    return {"ok": True, "cost": cost}
+
+
+def qoy_feed(uid, sid, item_id):
+    cfg = qoy_cfg()
+    now = time.time()
+    f = _qy_feed_def(cfg, item_id)
+    if not f:
+        return _qy_err("bad_item")
+    with db_lock:
+        row = _qy_row(sid, uid)
+        if not row:
+            return _qy_err("no_sheep")
+        d = _qy_sheep_def(cfg, row["type"])
+        _qy_settle(row, cfg, now)
+        cur.execute("SELECT qty FROM qoy_inv WHERE uid=? AND item=?", (int(uid), int(item_id)))
+        q = cur.fetchone()
+        if not q or q[0] <= 0:
+            return _qy_err("no_feed", msg="Bu yem sizda yo'q.")
+        if row["weight"] >= d["max_kg"] - 0.005:
+            return _qy_err("max_weight", msg="Bu %s eng katta vaznga yetgan!" % cfg["animal"])
+        if row["satiety"] >= 98.0:
+            return _qy_err("full", msg="To'q. Birozdan keyin yana bering.")
+        room = 100.0 - row["satiety"]
+        frac = min(1.0, room / max(1.0, f["sat"]))
+        diff = qoy_difficulty(row["weight"], d["max_kg"], cfg["gain_curve"])
+        thr = row["thirst"]
+        thirst_f = 0.35 + 0.65 * min(1.0, thr / 50.0)
+        scale = d["max_kg"] / 300.0
+        gain = f["kg"] * scale * diff * frac * thirst_f * float(cfg.get("gain_mult", 1.0))
+        old_w = row["weight"]
+        new_w = min(d["max_kg"], old_w + gain)
+        new_sat = min(100.0, row["satiety"] + f["sat"])
+        cur.execute("UPDATE qoy_sheep SET weight=?, satiety=?, last_fed=?, fed_total=fed_total+1, n_hungry=0, n_starve=0, ts=? WHERE id=?",
+                    (new_w, new_sat, now, now, row["id"]))
+        cur.execute("UPDATE qoy_inv SET qty=qty-1 WHERE uid=? AND item=?", (int(uid), int(item_id)))
+        conn.commit()
+    row.update(weight=new_w, satiety=new_sat, last_fed=now, ts=now)
+    old_p, new_p = int(old_w / d["max_kg"] * 10), int(new_w / d["max_kg"] * 10)
+    return {"ok": True, "gain": round(new_w - old_w, 3), "weight": round(new_w, 2),
+            "milestone": new_p > old_p, "stage_up": qoy_stage(new_w, d["max_kg"]) > qoy_stage(old_w, d["max_kg"]),
+            "wasted": frac < 0.999, "sheep": _qy_sheep_public(row, cfg, now), "inv": _qy_inv(uid),
+            "maxed": new_w >= d["max_kg"] - 0.005}
+
+
+def qoy_water(uid, sid):
+    cfg = qoy_cfg()
+    now = time.time()
+    with db_lock:
+        row = _qy_row(sid, uid)
+        if not row:
+            return _qy_err("no_sheep")
+        _qy_settle(row, cfg, now)
+        wait = row["last_water"] + float(cfg["water_cd_min"]) * 60 - now
+        if wait > 0:
+            return _qy_err("cooldown", msg="Suv hali kerak emas.", wait=int(wait))
+        if row["thirst"] >= 97:
+            return _qy_err("full", msg="Chanqamagan.")
+        thr = min(100.0, row["thirst"] + float(cfg["water_amount"]))
+        cur.execute("UPDATE qoy_sheep SET thirst=?, last_water=?, n_thirst=0 WHERE id=?", (thr, now, row["id"]))
+        conn.commit()
+    row.update(thirst=thr, last_water=now)
+    return {"ok": True, "sheep": _qy_sheep_public(row, cfg, now)}
+
+
+def qoy_rename(uid, sid, name):
+    cfg = qoy_cfg()
+    with db_lock:
+        row = _qy_row(sid, uid)
+        if not row:
+            return _qy_err("no_sheep")
+        nm = _qy_clean_name(name, row["name"])
+        cur.execute("UPDATE qoy_sheep SET name=? WHERE id=?", (nm, row["id"]))
+        conn.commit()
+    return {"ok": True, "name": nm}
+
+
+def qoy_set_pref(uid, body):
+    _qy_user(uid)
+    with db_lock:
+        if "region" in body:
+            rg = str(body["region"] or "")
+            if rg in QY_REGIONS or rg == "":
+                cur.execute("UPDATE qoy_user SET region=? WHERE uid=?", (rg, int(uid)))
+        if "hide" in body:
+            cur.execute("UPDATE qoy_user SET hide=? WHERE uid=?", (1 if body["hide"] else 0, int(uid)))
+        if "notify" in body:
+            cur.execute("UPDATE qoy_user SET notify=? WHERE uid=?", (1 if body["notify"] else 0, int(uid)))
+        conn.commit()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ reyting
+def qoy_top(uid, kind="weight", region=""):
+    cfg = qoy_cfg()
+    out = []
+    with db_lock:
+        if kind == "region":
+            cur.execute("SELECT q.region, COUNT(*), SUM(b.w) FROM qoy_user q JOIN "
+                        "(SELECT uid, MAX(weight) w FROM qoy_sheep WHERE deleted=0 GROUP BY uid) b ON b.uid=q.uid "
+                        "WHERE q.region!='' GROUP BY q.region")
+            rows = cur.fetchall()
+            res = [{"region": r[0], "players": r[1], "total": round(r[2] or 0, 1), "avg": round((r[2] or 0) / max(1, r[1]), 1)} for r in rows]
+            res.sort(key=lambda x: -x["total"])
+            return {"ok": True, "rows": res[:30]}
+        where, args = "s.deleted=0", []
+        if region:
+            where += " AND q.region=?"
+            args.append(region)
+        cur.execute("SELECT s.uid, s.id, s.name, s.type, s.weight, q.hide, q.region FROM qoy_sheep s "
+                    "LEFT JOIN qoy_user q ON q.uid=s.uid WHERE " + where + " ORDER BY s.weight DESC LIMIT 400", args)
+        rows = cur.fetchall()
+    seen, rank = set(), 0
+    me = None
+    for (u, sid, sname, typ, w, hide, rg) in rows:
+        if u in seen:
+            continue
+        seen.add(u)
+        rank += 1
+        d = _qy_sheep_def(cfg, typ) or {"max_kg": 300.0, "rarity": "common"}
+        try:
+            owner_name = user_dict(u)["name"]
+        except Exception:
+            owner_name = "O'yinchi"
+        row = {"rank": rank, "uid": u if u == uid else 0, "owner": ("Yashirin" if hide and u != uid else owner_name)[:22],
+               "sheep": sname, "type": typ, "weight": round(w, 2), "stage": qoy_stage(w, d["max_kg"]),
+               "rarity": d["rarity"], "me": u == uid, "region": rg or ""}
+        if rank <= 50:
+            out.append(row)
+        if u == uid:
+            me = row
+    return {"ok": True, "rows": out, "me": me, "total": rank}
+
+
+# ------------------------------------------------------------------ mini-o'yinlar va savollar
+_QY_G = {}
+
+
+def qoy_game_start(uid, game):
+    cfg = qoy_cfg()
+    if game not in QY_GAMES:
+        return _qy_err("bad_game")
+    left = _qy_game_left(uid, cfg)
+    if left[game] <= 0:
+        return _qy_err("limit", msg="Bugun bu o'yin tugadi. Ertaga yana!")
+    now = time.time()
+    for k in [k for k, v in _QY_G.items() if now - v[2] > 900]:
+        _QY_G.pop(k, None)
+    tok = _qy_secrets.token_urlsafe(12)
+    _QY_G[tok] = (int(uid), game, now)
+    return {"ok": True, "token": tok, "left": left[game]}
+
+
+def qoy_game_end(uid, token, score):
+    cfg = qoy_cfg()
+    ent = _QY_G.pop(str(token), None)
+    if not ent or ent[0] != int(uid):
+        return _qy_err("bad_token")
+    _, game, t0 = ent
+    g = QY_GAMES[game]
+    dur = time.time() - t0
+    try:
+        score = float(score)
+    except Exception:
+        score = 0
+    score = max(0.0, min(float(g["max"]), score))
+    if dur < g["min"]:
+        score = min(score, 1.0)            # juda tez tugatilsa — deyarli mukofotsiz
+    day = _qy_day()
+    with db_lock:
+        cur.execute("INSERT OR IGNORE INTO qoy_game (uid, day, game, n) VALUES (?,?,?,0)", (int(uid), day, game))
+        cur.execute("UPDATE qoy_game SET n=n+1 WHERE uid=? AND day=? AND game=? AND n<?", (int(uid), day, game, int(cfg["game_daily"])))
+        ok = cur.rowcount > 0
+        conn.commit()
+    if not ok:
+        return _qy_err("limit", msg="Bugungi urinishlar tugadi.")
+    reward = int(round(int(cfg["game_reward"]) * min(1.0, score / g["max"])))
+    if reward > 0:
+        add_balance(uid, dollar=reward)
+    return {"ok": True, "score": score, "reward": reward, "left": _qy_game_left(uid, cfg)[game]}
+
+
+QY_QUIZ = [
+    ("Qurbon hayiti qaysi hijriy oyda nishonlanadi?", ["Zulhijja", "Ramazon", "Muharram", "Shavvol"], 0),
+    ("Qurbon hayiti Zulhijja oyining nechanchi kuni boshlanadi?", ["10-kuni", "1-kuni", "9-kuni", "15-kuni"], 0),
+    ("Arafa kuni Zulhijjaning nechanchi kuniga to'g'ri keladi?", ["9-kuni", "10-kuni", "8-kuni", "12-kuni"], 0),
+    ("Qurbonlik sunnati qaysi payg'ambar nomi bilan bog'liq?", ["Ibrohim alayhissalom", "Nuh alayhissalom", "Muso alayhissalom", "Iso alayhissalom"], 0),
+    ("Ibrohim alayhissalom o'g'li o'rniga nima qurbon qildi?", ["Qo'chqor", "Tuya", "Buqa", "Echki"], 0),
+    ("Hayit namozi necha rakatdan iborat?", ["2 rakat", "3 rakat", "4 rakat", "1 rakat"], 0),
+    ("Haj amallari qaysi shaharda ado etiladi?", ["Makka", "Madina", "Qohira", "Quddus"], 0),
+    ("Ka'ba qaysi shaharda joylashgan?", ["Makka", "Madina", "Toshkent", "Istanbul"], 0),
+    ("Hajda Ka'ba atrofida necha marta tavof qilinadi?", ["7 marta", "5 marta", "3 marta", "10 marta"], 0),
+    ("Hajda Safo va Marva o'rtasida necha marta sa'y qilinadi?", ["7 marta", "4 marta", "9 marta", "12 marta"], 0),
+    ("Hajning asosiy rukni qaysi tog'da turishdir?", ["Arafot", "Uhud", "Sinay", "Hiro"], 0),
+    ("Hayitda musulmonlar bir-birini qanday tabriklaydi?", ["Hayitingiz muborak", "Xayrli tun", "Omad tilayman", "Baxtli bo'ling"], 0),
+    ("Qurbonlik go'shtini bo'lish tavsiya etilgan qismlar soni?", ["Uch qism", "Ikki qism", "Besh qism", "Bir qism"], 0),
+    ("Qurbon hayiti odatda necha kun davom etadi?", ["3 kun", "1 kun", "7 kun", "10 kun"], 0),
+    ("Qur'onda nechta sura bor?", ["114", "99", "120", "100"], 0),
+    ("Qur'onning birinchi surasi qaysi?", ["Fotiha", "Baqara", "Ixlos", "Yosin"], 0),
+    ("Qur'ondagi eng uzun sura qaysi?", ["Baqara", "Fotiha", "Kavsar", "Nos"], 0),
+    ("Islomning besh ustuni qatoriga kirmaydigani qaysi?", ["Sayohat", "Namoz", "Zakot", "Ro'za"], 0),
+    ("Ramazon hijriy yilning nechanchi oyi?", ["9-oy", "1-oy", "12-oy", "7-oy"], 0),
+    ("Zulhijja hijriy yilning nechanchi oyi?", ["12-oy", "9-oy", "1-oy", "10-oy"], 0),
+    ("Hayit takbirida qaysi so'z takrorlanadi?", ["Allohu akbar", "Subhanalloh", "Alhamdulillah", "Bismillah"], 0),
+    ("Zamzam suvi qaysi shaharda joylashgan?", ["Makka", "Madina", "Qohira", "Samarqand"], 0),
+    ("Qo'ylar necha kameradan iborat oshqozonga ega?", ["4 ta", "1 ta", "2 ta", "6 ta"], 0),
+    ("Qo'y yungidan nima tayyorlanadi?", ["Jun mato va gilam", "Shisha", "Qog'oz", "Sovun toshi"], 0),
+    ("Qo'ylarning ko'rish maydoni qanday?", ["Deyarli 270° gacha keng", "Juda tor, faqat old", "Faqat qora-oq 90°", "Ko'rishmaydi"], 0),
+    ("Qo'ylar bir-birini nimasidan taniy oladi?", ["Yuzidan", "Faqat ovozidan", "Faqat hididan", "Tanimaydi"], 0),
+    ("Qo'ylar o'rtacha necha yil yashaydi?", ["10–12 yil", "1–2 yil", "40 yil", "3–4 oy"], 0),
+    ("Qo'ylarning ko'z qorachig'i qanday shaklda?", ["Yotiq to'rtburchak", "Dumaloq", "Uchburchak", "Yulduzsimon"], 0),
+    ("O'zbekistonda mashhur qorako'l zotini qaysi hayvon beradi?", ["Qo'y", "Echki", "Sigir", "Tuya"], 0),
+    ("Qo'y qanday ovoz chiqaradi?", ["Ma-a", "Mu-u", "Vov", "Miyov"], 0),
+    ("Qo'y bolasi nima deb ataladi?", ["Qo'zichoq", "Buzoq", "Toychoq", "Echkichak"], 0),
+    ("Eng ko'p kavshanadigan hayvon turi qaysi?", ["Qo'y", "Mushuk", "Tovuq", "It"], 0),
+]
+
+
+def qoy_quiz_get(uid):
+    cfg = qoy_cfg()
+    day = _qy_day()
+    st = _qy_quiz_state(uid, cfg)
+    rnd = _qy_random.Random("%s-%s" % (day, uid))
+    ids = list(range(len(QY_QUIZ)))
+    rnd.shuffle(ids)
+    ids = ids[:int(cfg["quiz_per_day"])]
+    with db_lock:
+        cur.execute("SELECT qid FROM qoy_quiz WHERE uid=? AND day=?", (int(uid), day))
+        done = {r[0] for r in cur.fetchall()}
+    qs = []
+    for qid in ids:
+        if qid in done:
+            continue
+        q, opts, ans = QY_QUIZ[qid]
+        order = list(range(len(opts)))
+        _qy_random.Random("%s-%s-%s" % (day, uid, qid)).shuffle(order)
+        qs.append({"qid": qid, "q": q, "opts": [opts[i] for i in order]})
+        break          # bir vaqtda bitta savol — javobdan keyin keyingisi so'raladi
+    return {"ok": True, "question": qs[0] if qs else None, "state": st, "reward": int(cfg["quiz_reward"])}
+
+
+def qoy_quiz_answer(uid, qid, text):
+    cfg = qoy_cfg()
+    day = _qy_day()
+    try:
+        qid = int(qid)
+        q, opts, ans = QY_QUIZ[qid]
+    except Exception:
+        return _qy_err("bad_q")
+    right = opts[ans]
+    ok = 1 if str(text) == right else 0
+    with db_lock:
+        cur.execute("SELECT COUNT(*) FROM qoy_quiz WHERE uid=? AND day=?", (int(uid), day))
+        if cur.fetchone()[0] >= int(cfg["quiz_per_day"]):
+            return _qy_err("limit", msg="Bugungi savollar tugadi.")
+        cur.execute("INSERT OR IGNORE INTO qoy_quiz (uid, day, qid, ok) VALUES (?,?,?,?)", (int(uid), day, qid, ok))
+        fresh = cur.rowcount > 0
+        conn.commit()
+    reward = int(cfg["quiz_reward"]) if (ok and fresh) else 0
+    if reward:
+        add_balance(uid, dollar=reward)
+    return {"ok": True, "correct": bool(ok), "answer": right, "reward": reward, "state": _qy_quiz_state(uid, cfg)}
+
+
+# ------------------------------------------------------------------ rasmlar
+_QY_ASSET_RE = re.compile(r"^[a-z0-9_]{1,40}\.(webp|png|jpg|jpeg)$")
+_QY_MEM = {"ver": 0}
+
+
+def _qy_asset_ver():
+    return int(_QY_MEM.get("ver", 0)) or 1
+
+
+def _qy_bump_assets():
+    _QY_MEM["ver"] = int(time.time())
+
+
+def _qy_find_dir():
+    base = os.path.dirname(os.path.abspath(__file__))
+    for d in (os.path.join(base, QY_ASSET_DIR_NAME), os.path.join(os.getcwd(), QY_ASSET_DIR_NAME)):
+        if os.path.isdir(d):
+            return d
+    return None
+
+
+def qoy_asset(name):
+    """(bytes, mime) yoki None. Avval bazadagi (egasi yuklagan), so'ng fayldagi rasm."""
+    if not _QY_ASSET_RE.match(name):
+        return None
+    slot = name.rsplit(".", 1)[0]
+    with db_lock:
+        cur.execute("SELECT mime, data FROM qoy_assets WHERE slot=?", (slot,))
+        r = cur.fetchone()
+    if r:
+        return bytes(r[1]), r[0]
+    d = _qy_find_dir()
+    if d:
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                return f.read(), (_qy_mt.guess_type(p)[0] or "image/webp")
+        # kengaytma boshqacha bo'lsa (override .png, fayl .webp)
+        for ext in ("webp", "png", "jpg"):
+            p = os.path.join(d, slot + "." + ext)
+            if os.path.isfile(p):
+                with open(p, "rb") as f:
+                    return f.read(), (_qy_mt.guess_type(p)[0] or "image/webp")
+    return None
+
+
+QY_SLOTS_HELP = ("sheep_<bosqich 1-3>_<tur raqami> (masalan sheep_2_3), feed_<raqam 1-12>, bg_night, bg_fg")
+
+
+# ------------------------------------------------------------------ HTTP
+def _qy_auth(h, init_data):
+    tg = _verify_telegram_webapp_init_data(init_data or "")
+    if tg is None or "id" not in tg:
+        h._send_json({"ok": False, "error": "invalid_init_data"}, status=401)
+        return None
+    uid = int(tg["id"])
+    try:
+        if is_banned(uid):
+            h._send_json({"ok": False, "error": "banned"}, status=403)
+            return None
+    except Exception:
+        pass
+    return uid, tg
+
+
+_QY_RATE = {}
+
+
+def _qy_rate(uid, limit=40, window=10.0):
+    now = time.time()
+    dq = _QY_RATE.setdefault(uid, [])
+    while dq and now - dq[0] > window:
+        dq.pop(0)
+    if len(dq) >= limit:
+        return False
+    dq.append(now)
+    return True
+
+
+def _qy_send_bytes(h, data, mime, cache="public, max-age=86400"):
+    h.send_response(200)
+    h.send_header("Content-Type", mime)
+    h.send_header("Cache-Control", cache)
+    h.send_header("Access-Control-Allow-Origin", "*")
+    h.send_header("Content-Length", str(len(data)))
+    h.end_headers()
+    h.wfile.write(data)
+
+
+def qoy_route_get(h, parsed):
+    p = parsed.path
+    if p == "/qoy" or p == "/qoy/":
+        try:
+            _dbq = _appfile_get(QY_HTML_NAME) if "_appfile_get" in globals() else None
+        except Exception:
+            _dbq = None
+        if _dbq:
+            _qy_send_bytes(h, _dbq, "text/html; charset=utf-8", "no-cache")
+            return True
+        base = os.path.dirname(os.path.abspath(__file__))
+        for d in (base, os.getcwd()):
+            fp = os.path.join(d, QY_HTML_NAME)
+            if os.path.isfile(fp):
+                with open(fp, "rb") as f:
+                    _qy_send_bytes(h, f.read(), "text/html; charset=utf-8", "no-cache")
+                return True
+        _logger.error("qoy.html topilmadi: %s", base)
+        h._send_json({"error": "app_file_missing"}, status=404)
+        return True
+    if p.startswith("/qoy/a/"):
+        a = qoy_asset(p[len("/qoy/a/"):])
+        if not a:
+            h.send_response(404)
+            h.send_header("Access-Control-Allow-Origin", "*")
+            h.end_headers()
+            return True
+        _qy_send_bytes(h, a[0], a[1])
+        return True
+    if p.startswith("/api/qoy/"):
+        qs = parse_qs(parsed.query)
+        au = _qy_auth(h, (qs.get("init_data") or [""])[0])
+        if not au:
+            return True
+        uid, tg = au
+        if not _qy_rate(uid):
+            h._send_json({"ok": False, "error": "rate"}, status=429)
+            return True
+        if not qoy_on():
+            h._send_json({"ok": False, "error": "off", "msg": "Bayram bo'limi hozir yopiq."})
+            return True
+        try:
+            if p == "/api/qoy/state":
+                h._send_json(qoy_state(uid, tg.get("first_name")))
+            elif p == "/api/qoy/top":
+                h._send_json(qoy_top(uid, (qs.get("kind") or ["weight"])[0], (qs.get("region") or [""])[0]))
+            elif p == "/api/qoy/quiz":
+                h._send_json(qoy_quiz_get(uid))
+            else:
+                h._send_json({"ok": False, "error": "not_found"}, status=404)
+        except Exception:
+            _logger.exception("qoy GET %s", p)
+            h._send_json({"ok": False, "error": "server"}, status=500)
+        return True
+    return False
+
+
+def qoy_route_post(h, path, body):
+    if not path.startswith("/api/qoy/"):
+        return False
+    au = _qy_auth(h, body.get("init_data"))
+    if not au:
+        return True
+    uid, tg = au
+    if not _qy_rate(uid):
+        h._send_json({"ok": False, "error": "rate"}, status=429)
+        return True
+    if not qoy_on():
+        h._send_json({"ok": False, "error": "off", "msg": "Bayram bo'limi hozir yopiq."})
+        return True
+    try:
+        user_dict(uid, tg.get("first_name"))
+        a = path[len("/api/qoy/"):]
+        if a == "create":
+            r = qoy_create(uid, body.get("type"), body.get("name"))
+        elif a == "buy_feed":
+            r = qoy_buy_feed(uid, body.get("item"), body.get("qty", 1))
+        elif a == "feed":
+            r = qoy_feed(uid, body.get("sheep"), body.get("item"))
+        elif a == "water":
+            r = qoy_water(uid, body.get("sheep"))
+        elif a == "rename":
+            r = qoy_rename(uid, body.get("sheep"), body.get("name"))
+        elif a == "pref":
+            r = qoy_set_pref(uid, body)
+        elif a == "game_start":
+            r = qoy_game_start(uid, body.get("game"))
+        elif a == "game_end":
+            r = qoy_game_end(uid, body.get("token"), body.get("score"))
+        elif a == "quiz_answer":
+            r = qoy_quiz_answer(uid, body.get("qid"), body.get("answer"))
+        else:
+            h._send_json({"ok": False, "error": "not_found"}, status=404)
+            return True
+        h._send_json(r)
+    except Exception:
+        _logger.exception("qoy POST %s", path)
+        h._send_json({"ok": False, "error": "server"}, status=500)
+    return True
+
+
+# ------------------------------------------------------------------ bot: /qoy, deep-link, xabarnoma
+def _qy_url():
+    return wg_base_url() + "/qoy" if "wg_base_url" in globals() else "/qoy"
+
+
+def _qy_open_kb():
+    cfg = qoy_cfg()
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("🐑 " + cfg["title"] + " — fermaga kirish", web_app=types.WebAppInfo(url=_qy_url())))
+    return kb
+
+
+def qoy_handle_start(message, payload):
+    """/start qoy  yoki  /start qoy_<taklif qiluvchi id>."""
+    uid, chat = message.from_user.id, message.chat.id
+    if not qoy_on():
+        bot.send_message(chat, "🐑 Bayram bo'limi hozir yopiq.")
+        return True
+    cfg = qoy_cfg()
+    try:
+        inviter = int(payload.split("_", 1)[1]) if "_" in payload else 0
+    except Exception:
+        inviter = 0
+    if inviter and inviter != uid and not _qy_rows(uid):
+        with db_lock:
+            cur.execute("SELECT 1 FROM qoy_ref WHERE invitee=?", (uid,))
+            if not cur.fetchone():
+                cur.execute("INSERT INTO qoy_ref (invitee, inviter, ts) VALUES (?,?,?)", (uid, inviter, time.time()))
+                conn.commit()
+    bot.send_message(chat, "🐑 <b>%s</b>\n\nO'z %s(ngiz)ni boqing, yem bering, suv bering, vazn oshiring va reytingda ko'tariling.\n"
+                     "💎 %s almazga olinadi, 🌾 yem dollarga. Birinchi %s — bepul!" % (
+                         esc(cfg["title"]), esc(cfg["animal"]), esc(cfg["animals"]), esc(cfg["animal"])),
+                     reply_markup=_qy_open_kb())
+    return True
+
+
+@bot.message_handler(commands=["qoy", "ferma", "qurbon"])
+def cmd_qoy(message):
+    maybe_capture_owner(message.from_user)
+    if message.chat.type != "private":
+        bot.reply_to(message, "🐑 Shaxsiy chatda oching: @%s" % _wg_bot_username())
+        return
+    if is_owner(message.from_user.id):
+        _qy_panel_main(message.chat.id)
+        return
+    qoy_handle_start(message, "qoy")
+
+
+def _qy_is_quiet(now):
+    h = time.gmtime(now + QY_TZ_OFFSET).tm_hour
+    return h >= 22 or h < 7
+
+
+def _qy_notify_pass():
+    cfg = qoy_cfg()
+    if not qoy_on() or not int(cfg["notify"]):
+        return 0
+    now = time.time()
+    if _qy_is_quiet(now):
+        return 0
+    cd = float(cfg["notify_cooldown_h"]) * 3600
+    sent = 0
+    day = _qy_day(now)
+    with db_lock:
+        cur.execute("SELECT s.id, s.uid, s.name FROM qoy_sheep s JOIN qoy_user q ON q.uid=s.uid "
+                    "WHERE s.deleted=0 AND q.notify=1 AND (q.notif_day!=? OR q.notif_cnt<?) ORDER BY s.uid, s.id", (day, int(cfg["notify_day_max"])))
+        cand = cur.fetchall()
+    done_users = set()
+    for sid, uid, sname in cand:
+        if uid in done_users:
+            continue
+        row = _qy_row(sid)
+        if not row:
+            continue
+        w, sat, thr = _qy_tick_vals(row, cfg, now)
+        since = now - row["last_fed"]
+        starve_s = float(cfg["starve_days"]) * 86400
+        kind, text = None, None
+        nm = esc(sname)
+        if since > starve_s - 86400 * 2 and now - row["n_starve"] > cd * 2:
+            days = int(since // 86400)
+            kind = "n_starve"
+            text = ("😢 <b>%s:</b> %d kundan beri ovqat yo'q… Qornim juda och, ozib ketyapman. Iltimos, yem bering!" % (nm, days)
+                    if since > starve_s else
+                    "😟 <b>%s:</b> %d kundan beri yemadim. Yana bir-ikki kundan keyin och qolaman. Yem bering!" % (nm, days))
+        elif sat <= 12 and now - row["n_hungry"] > cd:
+            kind = "n_hungry"
+            text = "🌾 <b>%s:</b> Qornim och, egam! Menga yem bersangiz katta bo'laman 🐑" % nm
+        elif thr <= 8 and now - row["n_thirst"] > cd:
+            kind = "n_thirst"
+            text = "💧 <b>%s:</b> Chanqadim… Bir paqir suv bering, iltimos!" % nm
+        if not kind:
+            continue
+        try:
+            bot.send_message(uid, text, reply_markup=_qy_open_kb())
+            with db_lock:
+                cur.execute("UPDATE qoy_sheep SET %s=? WHERE id=?" % kind, (now, sid))
+                cur.execute("UPDATE qoy_user SET notif_cnt=CASE WHEN notif_day=? THEN notif_cnt+1 ELSE 1 END, notif_day=? WHERE uid=?", (day, day, uid))
+                conn.commit()
+            sent += 1
+            done_users.add(uid)
+        except Exception as e:
+            es = str(e)
+            if "403" in es or "blocked" in es or "deactivated" in es or "chat not found" in es:
+                with db_lock:
+                    cur.execute("UPDATE qoy_user SET notify=0 WHERE uid=?", (uid,))
+                    conn.commit()
+            done_users.add(uid)
+        time.sleep(0.06)
+    return sent
+
+
+def _qy_notify_loop():
+    time.sleep(120)
+    while True:
+        try:
+            _qy_notify_pass()
+        except Exception:
+            _logger.exception("qoy xabarnoma sikli")
+        time.sleep(600)
+
+
+def start_qoy_loop():
+    threading.Thread(target=_qy_notify_loop, daemon=True, name="qoy_notify").start()
+
+
+# ------------------------------------------------------------------ egasi paneli (/qoy)
+_QY_SCALARS = [
+    ("title", "Bayram nomi (sarlavha)", "str"), ("animal", "Hayvon (birlik)", "str"), ("animals", "Hayvonlar (ko'plik)", "str"),
+    ("holiday", "Bayram", "str"), ("free_first", "Birinchi hayvon bepul (1/0)", "int"), ("max_sheep", "Qo'rada maks. soni", "int"),
+    ("decay_hours", "To'qlik tugash vaqti (soat)", "float"), ("thirst_hours", "Chanqash vaqti (soat)", "float"),
+    ("starve_days", "Och qolish (kun)", "int"), ("starve_loss_pct", "Och qolganda kunlik yo'qotish %", "float"),
+    ("gain_mult", "Vazn olish tezligi (×)", "float"), ("gain_curve", "Qiyinlashish darajasi (1–3)", "float"), ("price_mult", "Yem narxi ko'paytiruvchisi", "float"),
+    ("water_cd_min", "Suv oralig'i (daqiqa)", "int"), ("water_amount", "Suv berilishi (%)", "int"),
+    ("game_daily", "O'yin kuniga necha marta", "int"), ("game_reward", "O'yin maks. mukofot ($)", "int"),
+    ("quiz_per_day", "Kunlik savollar soni", "int"), ("quiz_reward", "To'g'ri javob mukofoti ($)", "int"),
+    ("ref_need", "Bepul hayvon uchun do'stlar soni", "int"), ("notify", "Hayvondan xabarlar (1/0)", "int"),
+]
+
+
+def _qy_panel_main(chat_id, edit=None):
+    cfg = qoy_cfg()
+    with db_lock:
+        cur.execute("SELECT COUNT(DISTINCT uid), COUNT(*), COALESCE(SUM(weight),0), COALESCE(MAX(weight),0) FROM qoy_sheep WHERE deleted=0")
+        pl, sh, tw, mx = cur.fetchone()
+    txt = ("🐑 <b>%s — boshqaruv paneli</b>\n\nHolat: %s\n👥 O'yinchilar: %d · 🐑 %s: %d\n⚖️ Jami vazn: %.0f kg · eng og'iri: %.1f kg\n\n"
+           "Hamma narsani shu yerdan o'zgartirasiz — kod yozish shart emas." % (
+               esc(cfg["title"]), "🟢 YOQILGAN" if int(cfg["on"]) else "🔴 O'CHIRILGAN", pl, esc(cfg["animals"]), sh, tw, mx))
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(types.InlineKeyboardButton("🔴 O'chirish" if int(cfg["on"]) else "🟢 Yoqish", callback_data="qy|tog"))
+    kb.add(types.InlineKeyboardButton("⚙️ Sozlamalar", callback_data="qy|set"),
+           types.InlineKeyboardButton("🐑 Hayvonlar", callback_data="qy|sh"))
+    kb.add(types.InlineKeyboardButton("🌾 Yemlar", callback_data="qy|fd"),
+           types.InlineKeyboardButton("🖼 Rasmlar", callback_data="qy|img"))
+    kb.add(types.InlineKeyboardButton("🏆 Mukofot to'lash", callback_data="qy|pay"),
+           types.InlineKeyboardButton("🔔 Xabar testi", callback_data="qy|ntest"))
+    kb.add(types.InlineKeyboardButton("📊 Fermalar", callback_data="qy|stat|0"),
+           types.InlineKeyboardButton("🔗 Kim kimni olib kirgan", callback_data="qy|refs|0"))
+    kb.add(types.InlineKeyboardButton("🎮 Ochish", web_app=types.WebAppInfo(url=_qy_url())))
+    if edit:
+        try:
+            bot.edit_message_text(txt, chat_id, edit, reply_markup=kb)
+            return
+        except Exception:
+            pass
+    bot.send_message(chat_id, txt, reply_markup=kb)
+
+
+def _qy_ask(chat_id, prompt, handler):
+    m = bot.send_message(chat_id, prompt + "\n\n<i>Bekor qilish: /bekor</i>")
+    bot.register_next_step_handler(m, handler)
+
+
+def _qy_cancelled(message):
+    if (message.text or "").strip().lower() in ("/bekor", "/cancel"):
+        bot.send_message(message.chat.id, "Bekor qilindi.")
+        _qy_panel_main(message.chat.id)
+        return True
+    return False
+
+
+def _qy_conv(val, kind):
+    if kind == "int":
+        return int(float(val))
+    if kind == "float":
+        return float(val.replace(",", "."))
+    return str(val).strip()[:60]
+
+
+@bot.callback_query_handler(func=lambda c: (c.data or "").startswith("qy|"))
+def cb_qoy_panel(call):
+    if not is_owner(call.from_user.id):
+        bot.answer_callback_query(call.id, "Faqat bot egasi uchun.", show_alert=True)
+        return
+    parts = call.data.split("|")
+    act = parts[1]
+    chat, mid = call.message.chat.id, call.message.message_id
+    cfg = qoy_cfg()
+    try:
+        bot.answer_callback_query(call.id)
+    except Exception:
+        pass
+    if act == "main":
+        _qy_panel_main(chat, mid)
+    elif act == "tog":
+        qoy_cfg_save({"on": 0 if int(cfg["on"]) else 1})
+        _qy_panel_main(chat, mid)
+    elif act == "set":
+        kb = types.InlineKeyboardMarkup(row_width=1)
+        lines = ["⚙️ <b>Sozlamalar</b> — o'zgartirish uchun bosing:\n"]
+        for i, (k, label, kind) in enumerate(_QY_SCALARS):
+            lines.append("• %s: <b>%s</b>" % (label, esc(cfg[k])))
+            kb.add(types.InlineKeyboardButton("✏️ " + label, callback_data="qy|sv|%d" % i))
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|main"))
+        bot.edit_message_text("\n".join(lines), chat, mid, reply_markup=kb)
+    elif act == "sv":
+        i = int(parts[2])
+        k, label, kind = _QY_SCALARS[i]
+
+        def got(m, k=k, kind=kind, label=label):
+            if _qy_cancelled(m):
+                return
+            try:
+                v = _qy_conv(m.text or "", kind)
+                if kind != "str" and v < 0:
+                    raise ValueError
+                qoy_cfg_save({k: v})
+                bot.send_message(m.chat.id, "✅ %s: <b>%s</b>" % (label, esc(v)))
+            except Exception:
+                bot.send_message(m.chat.id, "❌ Noto'g'ri qiymat.")
+            _qy_panel_main(m.chat.id)
+        _qy_ask(chat, "✏️ <b>%s</b>\nHozir: <b>%s</b>\nYangi qiymatni yozing:" % (label, esc(cfg[k])), got)
+    elif act == "sh":
+        kb = types.InlineKeyboardMarkup(row_width=1)
+        rar = {"common": "🟢", "epic": "🟣", "legendary": "🟡"}
+        for s in cfg["sheep"]:
+            d = _qy_sheep_def(cfg, s["id"])
+            kb.add(types.InlineKeyboardButton("%s #%d %s — %d kg · %d💎" % (rar.get(d["rarity"], "⚪"), d["id"], d["name"], d["max_kg"], d["price"]),
+                                              callback_data="qy|she|%d" % d["id"]))
+        kb.add(types.InlineKeyboardButton("➕ Yangi hayvon turi", callback_data="qy|shnew"))
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|main"))
+        bot.edit_message_text("🐑 <b>Hayvon turlari</b>\nNarx — 💎 almazda. Maks. vazn — o'sish chegarasi.\n"
+                              "Standart: oddiy 300 kg, epik 400 kg, afsonaviy 500 kg.", chat, mid, reply_markup=kb)
+    elif act == "she":
+        sid = int(parts[2])
+        d = _qy_sheep_def(cfg, sid)
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(types.InlineKeyboardButton("✏️ Nomi", callback_data="qy|shf|%d|name" % sid),
+               types.InlineKeyboardButton("💎 Narxi", callback_data="qy|shf|%d|price" % sid))
+        kb.add(types.InlineKeyboardButton("⚖️ Maks. vazn", callback_data="qy|shf|%d|max_kg" % sid),
+               types.InlineKeyboardButton("⭐ Darajasi", callback_data="qy|shr|%d" % sid))
+        kb.add(types.InlineKeyboardButton("🗑 O'chirish (do'kondan)", callback_data="qy|shd|%d" % sid))
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|sh"))
+        bot.edit_message_text("🐑 <b>#%d %s</b>\nDaraja: %s · maks. %d kg · narx %d💎\n\n🖼 Rasmlari: sheep_1_%d, sheep_2_%d, sheep_3_%d (Rasmlar bo'limi)" % (
+            sid, esc(d["name"]), d["rarity"], d["max_kg"], d["price"], sid, sid, sid), chat, mid, reply_markup=kb)
+    elif act == "shf":
+        sid, field = int(parts[2]), parts[3]
+
+        def got(m, sid=sid, field=field):
+            if _qy_cancelled(m):
+                return
+            try:
+                c2 = qoy_cfg()
+                for s in c2["sheep"]:
+                    if int(s["id"]) == sid:
+                        s[field] = (m.text or "").strip()[:20] if field == "name" else (float(m.text.replace(",", ".")) if field == "max_kg" else int(float(m.text)))
+                        if field != "name" and s[field] <= 0:
+                            raise ValueError
+                qoy_cfg_save({"sheep": c2["sheep"]})
+                bot.send_message(m.chat.id, "✅ Saqlandi.")
+            except Exception:
+                bot.send_message(m.chat.id, "❌ Noto'g'ri qiymat.")
+            _qy_panel_main(m.chat.id)
+        _qy_ask(chat, "✏️ Yangi qiymatni yozing (%s):" % {"name": "nom", "price": "almaz narxi", "max_kg": "kg"}[field], got)
+    elif act == "shr":
+        sid = int(parts[2])
+        order = ["common", "epic", "legendary"]
+        for s in cfg["sheep"]:
+            if int(s["id"]) == sid:
+                s["rarity"] = order[(order.index(s.get("rarity", "common")) + 1) % 3]
+                s.pop("max_kg", None)
+                s.pop("price", None)
+        qoy_cfg_save({"sheep": cfg["sheep"]})
+        call.data = "qy|she|%d" % sid
+        cb_qoy_panel(call)
+    elif act == "shd":
+        if len(cfg["sheep"]) <= 1:
+            return
+        qoy_cfg_save({"sheep": [s for s in cfg["sheep"] if int(s["id"]) != int(parts[2])]})
+        call.data = "qy|sh"
+        cb_qoy_panel(call)
+    elif act == "shnew":
+        nid = max(int(s["id"]) for s in cfg["sheep"]) + 1
+        cfg["sheep"].append({"id": nid, "name": "Yangi %d" % nid, "rarity": "common"})
+        qoy_cfg_save({"sheep": cfg["sheep"]})
+        bot.send_message(chat, "✅ #%d qo'shildi. Endi uning rasmlarini yuklang: /qoy_rasm sheep_1_%d, sheep_2_%d, sheep_3_%d" % (nid, nid, nid, nid))
+        call.data = "qy|she|%d" % nid
+        cb_qoy_panel(call)
+    elif act == "fd":
+        kb = types.InlineKeyboardMarkup(row_width=1)
+        for f in cfg["feed"]:
+            d = _qy_feed_def(cfg, f["id"])
+            kb.add(types.InlineKeyboardButton("#%d %s — %d$ · +%d%% · +%.2f kg" % (d["id"], d["name"], d["price"], d["sat"], d["kg"]),
+                                              callback_data="qy|fe|%d" % d["id"]))
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|main"))
+        bot.edit_message_text("🌾 <b>Yemlar</b>\nNarx — 💵 dollar. To'qlik % va asosiy vazn (kg).\n"
+                              "Umumiy narx ko'paytiruvchisi: Sozlamalar → price_mult.", chat, mid, reply_markup=kb)
+    elif act == "fe":
+        fid = int(parts[2])
+        f = _qy_feed_def(cfg, fid)
+        kb = types.InlineKeyboardMarkup(row_width=2)
+        kb.add(types.InlineKeyboardButton("✏️ Nomi", callback_data="qy|ff|%d|name" % fid),
+               types.InlineKeyboardButton("💵 Narxi", callback_data="qy|ff|%d|price" % fid))
+        kb.add(types.InlineKeyboardButton("🍽 To'qlik %", callback_data="qy|ff|%d|sat" % fid),
+               types.InlineKeyboardButton("⚖️ Vazn (kg)", callback_data="qy|ff|%d|kg" % fid))
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|fd"))
+        bot.edit_message_text("🌾 <b>#%d %s</b>\n%d$ · +%d%% to'qlik · +%.2f kg\n🖼 Rasm: feed_%d" % (fid, esc(f["name"]), f["price"], f["sat"], f["kg"], f["img"]),
+                              chat, mid, reply_markup=kb)
+    elif act == "ff":
+        fid, field = int(parts[2]), parts[3]
+
+        def got(m, fid=fid, field=field):
+            if _qy_cancelled(m):
+                return
+            try:
+                c2 = qoy_cfg()
+                for f in c2["feed"]:
+                    if int(f["id"]) == fid:
+                        f[field] = (m.text or "").strip()[:20] if field == "name" else (float(m.text.replace(",", ".")) if field in ("sat", "kg") else int(float(m.text)))
+                        if field != "name" and f[field] <= 0:
+                            raise ValueError
+                qoy_cfg_save({"feed": c2["feed"]})
+                bot.send_message(m.chat.id, "✅ Saqlandi.")
+            except Exception:
+                bot.send_message(m.chat.id, "❌ Noto'g'ri qiymat.")
+            _qy_panel_main(m.chat.id)
+        _qy_ask(chat, "✏️ Yangi qiymatni yozing:", got)
+    elif act == "img":
+        bot.send_message(chat, "🖼 <b>Rasmlarni almashtirish</b>\n\nBuyruq: <code>/qoy_rasm slot</code> — so'ng rasmni <b>fayl (hujjat)</b> sifatida yuboring "
+                         "(PNG/WEBP, shaffof fon bilan).\n\nSlotlar: <code>%s</code>\nBosqichlar: 1 — qo'zi, 2 — o'rta, 3 — katta.\n"
+                         "Tozalash (asl rasmga qaytarish): <code>/qoy_rasm_tozala slot</code>" % QY_SLOTS_HELP)
+    elif act == "pay":
+        def got(m):
+            if _qy_cancelled(m):
+                return
+            try:
+                amts = [int(x) for x in re.split(r"[,\s]+", (m.text or "").strip()) if x]
+                if not amts or any(a <= 0 for a in amts) or len(amts) > 10:
+                    raise ValueError
+            except Exception:
+                bot.send_message(m.chat.id, "❌ Masalan: 50 30 20")
+                return _qy_panel_main(m.chat.id)
+            top = qoy_top(0, "weight")["rows"][:len(amts)]
+            lines = ["🏆 <b>Mukofot to'lovi (💎)</b>\n"]
+            for r, a in zip(top, amts):
+                lines.append("%d. %s — %.1f kg → %d💎" % (r["rank"], esc(r["owner"]), r["weight"], a))
+            kb = types.InlineKeyboardMarkup()
+            _QY_MEM["pay"] = amts
+            kb.add(types.InlineKeyboardButton("✅ To'lash", callback_data="qy|payok"),
+                   types.InlineKeyboardButton("❌ Bekor", callback_data="qy|main"))
+            bot.send_message(m.chat.id, "\n".join(lines), reply_markup=kb)
+        _qy_ask(chat, "🏆 Eng og'ir qo'ylar egalariga 💎 mukofot.\nTop 1, 2, 3… uchun almaz miqdorlarini probel bilan yozing. Masalan: <code>50 30 20</code>", got)
+    elif act == "payok":
+        amts = _QY_MEM.pop("pay", None)
+        if not amts:
+            return
+        top = qoy_top(0, "weight")["rows"]
+        paid = 0
+        with db_lock:
+            cur.execute("SELECT s.uid FROM qoy_sheep s WHERE s.deleted=0 GROUP BY s.uid ORDER BY MAX(s.weight) DESC LIMIT ?", (len(amts),))
+            uids = [r[0] for r in cur.fetchall()]
+        for u, a in zip(uids, amts):
+            add_balance_as("owner", u, diamond=a)
+            paid += a
+            try:
+                bot.send_message(u, "🏆 Tabriklaymiz! Qurbon qo'yi reytingida yutuq: <b>+%d 💎</b>" % a)
+            except Exception:
+                pass
+        bot.send_message(chat, "✅ To'landi: %d 💎 (%d kishiga)." % (paid, len(uids)))
+    elif act == "stat":
+        pg = int(parts[2]) if len(parts) > 2 else 0
+        per = 10
+        with db_lock:
+            cur.execute("SELECT COUNT(DISTINCT uid), COUNT(*), COALESCE(SUM(weight),0) FROM qoy_sheep WHERE deleted=0")
+            farms, sheep_n, tw = cur.fetchone()
+            cur.execute("SELECT type, COUNT(*) FROM qoy_sheep WHERE deleted=0 GROUP BY type")
+            bytype = cur.fetchall()
+            cur.execute("SELECT s.uid, COUNT(*), COALESCE(SUM(s.weight),0), COALESCE(MAX(s.weight),0) FROM qoy_sheep s WHERE s.deleted=0 "
+                        "GROUP BY s.uid ORDER BY COUNT(*) DESC, SUM(s.weight) DESC LIMIT ? OFFSET ?", (per, pg * per))
+            rows = cur.fetchall()
+            cur.execute("SELECT COUNT(*) FROM qoy_user")
+            opened = cur.fetchone()[0]
+        rc = {"common": 0, "epic": 0, "legendary": 0}
+        for t, n in bytype:
+            d = _qy_sheep_def(cfg, t)
+            if d:
+                rc[d["rarity"]] = rc.get(d["rarity"], 0) + n
+        lines = ["📊 <b>Fermalar</b>\n", "🏡 Fermalar: <b>%d</b> (o'yinni ochganlar: %d)" % (farms, opened),
+                 "🐑 Jami qo'ylar: <b>%d</b>  (🟢 %d · 🟣 %d · 🟡 %d)" % (sheep_n, rc["common"], rc["epic"], rc["legendary"]),
+                 "⚖️ Jami vazn: <b>%.0f kg</b>\n" % tw, "<b>Kimda nechta qo'y:</b>"]
+        for i, (u, n, w, mxw) in enumerate(rows, pg * per + 1):
+            try:
+                nm = user_dict(u)["name"]
+            except Exception:
+                nm = str(u)
+            lines.append("%d. <a href=\"tg://user?id=%d\">%s</a> — 🐑 %d · ⚖️ %.1f kg (eng og'iri %.1f)" % (i, u, esc(nm)[:20], n, w, mxw))
+        if not rows:
+            lines.append("Hali hech kim yo'q.")
+        kb = types.InlineKeyboardMarkup()
+        nav = []
+        if pg > 0:
+            nav.append(types.InlineKeyboardButton("⬅️", callback_data="qy|stat|%d" % (pg - 1)))
+        if (pg + 1) * per < farms:
+            nav.append(types.InlineKeyboardButton("➡️", callback_data="qy|stat|%d" % (pg + 1)))
+        if nav:
+            kb.row(*nav)
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|main"))
+        bot.edit_message_text("\n".join(lines), chat, mid, reply_markup=kb, disable_web_page_preview=True)
+    elif act == "refs":
+        pg = int(parts[2]) if len(parts) > 2 else 0
+        per = 6
+        with db_lock:
+            cur.execute("SELECT COUNT(*), COALESCE(SUM(counted),0) FROM qoy_ref")
+            tot, cnt = cur.fetchone()
+            cur.execute("SELECT inviter, COUNT(*), COALESCE(SUM(counted),0) FROM qoy_ref GROUP BY inviter ORDER BY COUNT(*) DESC LIMIT ? OFFSET ?", (per, pg * per))
+            inv = cur.fetchall()
+            cur.execute("SELECT COUNT(DISTINCT inviter) FROM qoy_ref")
+            ninv = cur.fetchone()[0]
+        def nm(u):
+            try:
+                return "<a href=\"tg://user?id=%d\">%s</a>" % (u, esc(user_dict(u)["name"])[:18])
+            except Exception:
+                return str(u)
+        lines = ["🔗 <b>Kim kimni olib kirgan</b>\n", "Jami taklif: <b>%d</b> (qo'y olganlar: %d) · taklif qilganlar: %d\n" % (tot, cnt, ninv)]
+        for u, n, c in inv:
+            with db_lock:
+                cur.execute("SELECT invitee, counted FROM qoy_ref WHERE inviter=? ORDER BY ts LIMIT 8", (u,))
+                kids = cur.fetchall()
+                cur.execute("SELECT inviter FROM qoy_ref WHERE invitee=?", (u,))
+                up = cur.fetchone()
+            head = "👤 %s — %d ta (%d ta qo'y olgan)" % (nm(u), n, c)
+            if up:
+                head += "\n   ⬆️ uni olib kirgan: " + nm(up[0])
+            kid_s = ", ".join(("✅ " if k[1] else "⏳ ") + nm(k[0]) for k in kids)
+            lines.append(head + "\n   ⬇️ " + kid_s + ("…" if n > 8 else ""))
+        if not inv:
+            lines.append("Hali hech kim do'st taklif qilmagan.")
+        lines.append("\n✅ — qo'y olgan, ⏳ — hali olmagan")
+        kb = types.InlineKeyboardMarkup()
+        nav = []
+        if pg > 0:
+            nav.append(types.InlineKeyboardButton("⬅️", callback_data="qy|refs|%d" % (pg - 1)))
+        if (pg + 1) * per < ninv:
+            nav.append(types.InlineKeyboardButton("➡️", callback_data="qy|refs|%d" % (pg + 1)))
+        if nav:
+            kb.row(*nav)
+        kb.add(types.InlineKeyboardButton("⬅️ Orqaga", callback_data="qy|main"))
+        bot.edit_message_text("\n".join(lines), chat, mid, reply_markup=kb, disable_web_page_preview=True)
+    elif act == "ntest":
+        n = _qy_notify_pass()
+        bot.send_message(chat, "🔔 Xabarnoma sikli bajarildi: %d ta xabar yuborildi (tungi soatlarda yuborilmaydi)." % n)
+
+
+@bot.message_handler(commands=["qoy_rasm"])
+def cmd_qoy_rasm(message):
+    if not is_owner(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2 or not re.match(r"^[a-z0-9_]{1,40}$", parts[1]):
+        bot.send_message(message.chat.id, "Foydalanish: <code>/qoy_rasm slot</code>\nSlotlar: <code>%s</code>" % QY_SLOTS_HELP)
+        return
+    slot = parts[1]
+    m = bot.send_message(message.chat.id, "📎 <b>%s</b> uchun rasmni <b>fayl</b> sifatida yuboring (PNG/WEBP, shaffof fon)." % slot)
+
+    def got(m2):
+        try:
+            if m2.document:
+                fid, mime = m2.document.file_id, (m2.document.mime_type or "image/png")
+            elif m2.photo:
+                fid, mime = m2.photo[-1].file_id, "image/jpeg"
+            else:
+                bot.send_message(m2.chat.id, "❌ Rasm yuboring (fayl sifatida).")
+                return
+            if not mime.startswith("image/"):
+                bot.send_message(m2.chat.id, "❌ Bu rasm emas.")
+                return
+            fi = bot.get_file(fid)
+            data = bot.download_file(fi.file_path)
+            if len(data) > 3_000_000:
+                bot.send_message(m2.chat.id, "❌ Rasm 3 MB dan katta.")
+                return
+            with db_lock:
+                cur.execute("INSERT OR REPLACE INTO qoy_assets (slot, mime, data, ts) VALUES (?,?,?,?)", (slot, mime, data, time.time()))
+                conn.commit()
+            _qy_bump_assets()
+            bot.send_message(m2.chat.id, "✅ <b>%s</b> yangilandi (%d KB). O'yinchilarda keyingi ochilishda ko'rinadi." % (slot, len(data) // 1024))
+        except Exception as e:
+            bot.send_message(m2.chat.id, "❌ Xato: %s" % esc(str(e)[:120]))
+    bot.register_next_step_handler(m, got)
+
+
+@bot.message_handler(commands=["qoy_rasm_tozala"])
+def cmd_qoy_rasm_tozala(message):
+    if not is_owner(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        return
+    with db_lock:
+        cur.execute("DELETE FROM qoy_assets WHERE slot=?", (parts[1],))
+        conn.commit()
+    _qy_bump_assets()
+    bot.send_message(message.chat.id, "✅ %s asl rasmga qaytarildi." % esc(parts[1]))
+
+
+_QY_MEM["ver"] = int(time.time())
+try:
+    start_qoy_loop()
+except Exception:
+    _logger.exception("qoy sikli ishga tushmadi")
+_logger.info("🐑 Qurbon qo'yi moduli yuklandi (v%d)", QY_VERSION)
